@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>💣 Manette Bomberman</title>
+<script src="https://cdn.ably.com/lib/ably.min-2.js"></script>
+<style>
+  *, *::before, *::after { box-sizing:border-box; margin:0; padding:0; }
+  :root {
+    --bg:#0d0d1a; --surface:#1a1a2e; --border:#2a2a4a;
+    --bomb:#f5a623; --danger:#ff4444; --muted:#555577; --text:#ccccee;
+    --accent:#4fc3f7;
+  }
+  html,body {
+    height:100%; width:100%;
+    background:var(--bg); color:var(--text);
+    font-family:'Courier New',monospace;
+    overflow:hidden; touch-action:none;
+    user-select:none; -webkit-user-select:none;
+  }
+  .screen { display:none;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:20px;gap:14px; }
+  .screen.active { display:flex; }
+
+  /* ── LOBBY ── */
+  #screen-lobby h1 { font-size:1.4rem;letter-spacing:4px;color:var(--bomb); }
+  #screen-lobby p  { font-size:.8rem;color:var(--muted);text-align:center;line-height:1.7; }
+
+  .input-row { display:flex;gap:8px;align-items:center; }
+  .field {
+    background:var(--surface);border:2px solid var(--border);color:var(--text);
+    font-family:inherit;font-size:1.1rem;padding:10px 12px;
+    border-radius:8px;outline:none;width:100%;
+  }
+  .field:focus { border-color:var(--bomb); }
+  #pseudo-input { letter-spacing:2px; font-size:1.2rem; text-align:center; width:180px; }
+  #room-input   { letter-spacing:5px; font-size:1.3rem; text-align:center; width:150px; text-transform:uppercase; }
+  .big-btn {
+    width:100%; padding:14px 0;
+    background:var(--bomb); color:#111;
+    border:none; border-radius:10px;
+    font-family:inherit; font-size:1rem; font-weight:bold;
+    letter-spacing:2px; cursor:pointer;
+    transition:transform .1s;
+  }
+  .big-btn:active { transform:scale(.97); }
+
+  /* ── CONNEXION ── */
+  .spinner { width:40px;height:40px;border:3px solid var(--border);border-top-color:var(--bomb);border-radius:50%;animation:spin .8s linear infinite; }
+  @keyframes spin { to{transform:rotate(360deg);} }
+  #screen-connecting h2 { font-size:1rem;letter-spacing:3px;color:var(--muted);text-align:center; }
+
+  /* ── SALLE D'ATTENTE ── */
+  #screen-waiting h2 { font-size:1.1rem;letter-spacing:3px;color:var(--bomb); }
+  #waiting-pseudo { font-size:1.4rem;font-weight:bold;letter-spacing:3px;margin:4px 0; }
+  #waiting-count  { font-size:.8rem;color:var(--muted); }
+  #waiting-chips  { display:flex;flex-wrap:wrap;gap:6px;justify-content:center;max-width:320px; }
+  .chip { padding:4px 10px;border-radius:20px;font-size:.72rem;border:1px solid;letter-spacing:1px; }
+
+  /* ── CONTROLLER ── */
+  #screen-controller { justify-content:space-between;padding:14px 10px 20px; }
+  #hud-bar { width:100%;display:flex;justify-content:space-between;align-items:center;padding:0 4px; }
+  #hud-pseudo { font-size:.95rem;letter-spacing:2px;font-weight:bold; }
+  #hud-lives  { font-size:1.1rem;letter-spacing:1px; }
+  #hud-bombs  { font-size:.8rem;color:var(--muted); }
+  .divider { width:100%;height:1px;background:var(--border); }
+
+  #controls { width:100%;flex:1;display:flex;align-items:center;justify-content:space-around;padding:8px 0; }
+
+  /* DPAD */
+  #dpad { position:relative;width:170px;height:170px; }
+  .dpad-btn {
+    position:absolute;width:56px;height:56px;
+    background:var(--surface);border:2px solid var(--border);border-radius:8px;
+    display:flex;align-items:center;justify-content:center;font-size:1.6rem;
+    -webkit-tap-highlight-color:transparent;transition:background .08s;
+  }
+  .dpad-btn.pressed { background:#252540; }
+  #btn-up    { top:0;   left:50%;transform:translateX(-50%); }
+  #btn-down  { bottom:0;left:50%;transform:translateX(-50%); }
+  #btn-left  { left:0;  top:50%;transform:translateY(-50%); }
+  #btn-right { right:0; top:50%;transform:translateY(-50%); }
+  #dpad::after { content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+    width:48px;height:48px;background:var(--surface);border:2px solid var(--border);border-radius:4px; }
+
+  /* BOMBE */
+  #btn-bomb {
+    width:120px;height:120px;border-radius:50%;
+    background:var(--surface);border:3px solid var(--bomb);
+    font-size:2.8rem;display:flex;align-items:center;justify-content:center;
+    -webkit-tap-highlight-color:transparent;
+    box-shadow:0 0 24px rgba(245,166,35,.12);
+    transition:transform .08s,background .08s;
+  }
+  #btn-bomb.pressed { transform:scale(.88);background:rgba(245,166,35,.15); }
+
+  /* GAME OVER */
+  #screen-gameover h2 { font-size:1.4rem;letter-spacing:4px;color:var(--bomb);text-align:center; }
+  #screen-gameover p  { font-size:.85rem;color:var(--muted);text-align:center; }
+
+  /* DÉCO */
+  #status-dot { width:8px;height:8px;border-radius:50%;background:#44ff88;display:inline-block;margin-right:5px; }
+  #status-dot.off { background:var(--danger); }
+</style>
+</head>
+<body>
+
+<!-- LOBBY : pseudo + code -->
+<div id="screen-lobby" class="screen active">
+  <h1>💣 BOMBERMAN</h1>
+  <p>Entre ton pseudo et le code<br>affiché sur l'écran du jeu</p>
+
+  <div class="input-row">
+    <input class="field" id="pseudo-input" maxlength="8" placeholder="PSEUDO"
+      autocomplete="off" spellcheck="false"
+      oninput="this.value=this.value.toUpperCase()"
+      onkeydown="if(event.key==='Enter')document.getElementById('room-input').focus()">
+  </div>
+
+  <div class="input-row">
+    <input class="field" id="room-input" maxlength="6" placeholder="CODE"
+      autocomplete="off" spellcheck="false"
+      oninput="this.value=this.value.toUpperCase()"
+      onkeydown="if(event.key==='Enter')joinLobby()">
+  </div>
+
+  <button class="big-btn" onclick="joinLobby()">REJOINDRE 💣</button>
+  <p id="lobby-error" style="color:var(--danger);font-size:.75rem;min-height:1em"></p>
+</div>
+
+<!-- CONNEXION -->
+<div id="screen-connecting" class="screen">
+  <div class="spinner"></div>
+  <h2>CONNEXION…<br><span id="connecting-sub" style="font-size:.75rem;color:var(--muted)"></span></h2>
+</div>
+
+<!-- SALLE D'ATTENTE -->
+<div id="screen-waiting" class="screen">
+  <h2>EN ATTENTE</h2>
+  <div id="waiting-pseudo"></div>
+  <p id="waiting-count">…</p>
+  <div id="waiting-chips"></div>
+  <p style="font-size:.7rem;color:var(--muted);margin-top:8px">Le jeu démarre quand le prof lance la partie</p>
+</div>
+
+<!-- CONTROLLER -->
+<div id="screen-controller" class="screen">
+  <div id="hud-bar">
+    <div><span id="status-dot"></span><span id="hud-pseudo">—</span></div>
+    <span id="hud-lives">❤️❤️❤️</span>
+    <span id="hud-bombs">💣 3/3</span>
+  </div>
+  <div class="divider"></div>
+  <div id="controls">
+    <div id="dpad">
+      <div class="dpad-btn" id="btn-up"    data-key="up">▲</div>
+      <div class="dpad-btn" id="btn-left"  data-key="left">◀</div>
+      <div class="dpad-btn" id="btn-right" data-key="right">▶</div>
+      <div class="dpad-btn" id="btn-down"  data-key="down">▼</div>
+    </div>
+    <div id="btn-bomb">💣</div>
+  </div>
+  <div class="divider"></div>
+  <div style="font-size:.62rem;color:var(--muted);letter-spacing:1px">ZQSD / ↑↓←→ · ESPACE = bombe</div>
+</div>
+
+<!-- GAME OVER / SPECTATEUR -->
+<div id="screen-gameover" class="screen">
+  <h2 id="gameover-text">—</h2>
+  <p id="gameover-sub" style="color:var(--muted);font-size:.85rem;text-align:center"></p>
+  <p style="font-size:.7rem;color:var(--muted);margin-top:8px">En attente de la prochaine partie…</p>
+</div>
+
+<script>
+// ═══════════════════════════════════════
+//  ⚙️  CLÉ ABLY — même clé que game.html
+// ═══════════════════════════════════════
+const ABLY_KEY = 'BkJLhg.-hJ6aQ:MAQ_ABvC8SzPF1VjwjymmXRnPnPizf4l5bkkZTUk1hw';
+
+// ═══════════════════════════════════════
+//  CONFIG
+// ═══════════════════════════════════════
+const urlParams = new URLSearchParams(location.search);
+let room        = (urlParams.get('room')||'').toUpperCase();
+let pseudo      = '';
+let myColor     = '#4fc3f7';
+let myId        = 'ctrl-' + Math.random().toString(36).slice(2,10);
+let ablyClient  = null;
+let channel     = null;
+
+// Pré-remplir room si QR code
+if (room) document.getElementById('room-input').value = room;
+
+// ═══════════════════════════════════════
+//  ÉCRANS
+// ═══════════════════════════════════════
+const screens = {
+  lobby:      document.getElementById('screen-lobby'),
+  connecting: document.getElementById('screen-connecting'),
+  waiting:    document.getElementById('screen-waiting'),
+  controller: document.getElementById('screen-controller'),
+  gameover:   document.getElementById('screen-gameover'),
+};
+function showScreen(n){
+  Object.values(screens).forEach(s=>s.classList.remove('active'));
+  screens[n].classList.add('active');
+}
+
+// ═══════════════════════════════════════
+//  LOBBY
+// ═══════════════════════════════════════
+function joinLobby(){
+  const p = document.getElementById('pseudo-input').value.trim().toUpperCase();
+  const r = document.getElementById('room-input').value.trim().toUpperCase();
+  if (p.length < 2) { document.getElementById('lobby-error').textContent='Pseudo trop court (2 min)'; return; }
+  if (r.length < 4) { document.getElementById('lobby-error').textContent='Code trop court'; return; }
+  pseudo = p; room = r;
+  document.getElementById('lobby-error').textContent='';
+  connect();
+}
+
+// ═══════════════════════════════════════
+//  ABLY
+// ═══════════════════════════════════════
+function connect(){
+  showScreen('connecting');
+  document.getElementById('connecting-sub').textContent = `Salle : ${room}`;
+  if(ablyClient) ablyClient.close();
+
+  ablyClient = new Ably.Realtime({ key:ABLY_KEY, clientId: myId });
+
+  ablyClient.connection.on('connected', ()=>{
+    channel = ablyClient.channels.get('bomberman-'+room);
+    channel.subscribe(msg=>{
+      if(msg.clientId===myId)return;
+      const data=msg.data;
+
+      // Confirmation de connexion avec couleur assignée
+      if(data.type==='join_ack'&&data.target===myId){
+        myColor = ['#4fc3f7','#ef9a9a','#a5d6a7','#fff176','#ce93d8',
+          '#ffcc80','#80cbc4','#f48fb1','#b0bec5','#ff8a65',
+          '#81d4fa','#e6ee9c','#ffab91','#b39ddb','#80deea',
+          '#c5e1a5','#ffe082','#bcaaa4','#90caf9','#f8bbd0',
+          '#a3e4d7','#fad7a0','#d2b4de','#abebc6','#f9e79f'][data.colorIdx % 25] || '#4fc3f7';
+        applyColor();
+        if(data.gameStarted){
+          showScreen('controller');
+        } else {
+          showScreen('waiting');
+        }
+        document.getElementById('waiting-pseudo').textContent = pseudo;
+        document.getElementById('waiting-pseudo').style.color = myColor;
+        document.getElementById('hud-pseudo').textContent = pseudo;
+      }
+
+      // État lobby — liste des joueurs en attente
+      if(data.type==='game_state'&&data.phase==='waiting'){
+        updateWaitingUI(data.players);
+      }
+
+      // Partie lancée
+      if(data.type==='game_started'){
+        showScreen('controller');
+        if(navigator.vibrate)navigator.vibrate([100,50,100]);
+      }
+
+      // État en jeu
+      if(data.type==='game_state'&&data.phase!=='waiting'){
+        const ps=data.players?.find(p=>p.id===myId);
+        if(!ps)return;
+
+        // Mise à jour HUD
+        document.getElementById('hud-lives').textContent=
+          ps.dead?'💀':'❤️'.repeat(Math.max(0,ps.lives));
+        document.getElementById('hud-bombs').textContent=
+          ps.dead ? '—' : `💣 ${ps.bombsLeft}/${ps.maxBombs}`;
+
+        // Mort individuelle — passer en mode spectateur
+        if(ps.dead && screens.controller.classList.contains('active')){
+          document.getElementById('gameover-text').textContent='💀 ÉLIMINÉ !';
+          document.getElementById('gameover-sub').textContent=
+            'Tu es spectateur — regarde la suite !';
+          showScreen('gameover');
+          if(navigator.vibrate)navigator.vibrate([200,100,200,100,600]);
+        }
+
+        // Fin de partie globale
+        if(data.phase==='gameover'){
+          const won = data.winner===myId;
+          const txt = data.winner===null?'ÉGALITÉ !':(won?'🏆 TU AS GAGNÉ !':'💀 DÉFAITE…');
+          document.getElementById('gameover-text').textContent=txt;
+          document.getElementById('gameover-sub').textContent=
+            won ? 'Bien joué !' : 'Meilleure chance la prochaine fois…';
+          showScreen('gameover');
+          if(navigator.vibrate)navigator.vibrate(won?[200,100,200,100,200]:[600]);
+        }
+      }
+
+      // Redémarrage
+      if(data.type==='restart'){
+        showScreen('waiting');
+        send({type:'join',id:myId,pseudo});
+      }
+    });
+
+    // Annoncer notre arrivée dans le lobby
+    send({type:'join', id:myId, pseudo});
+  });
+
+  ablyClient.connection.on('failed',()=>{
+    document.getElementById('lobby-error').textContent='Connexion impossible. Vérifie ta connexion.';
+    showScreen('lobby');
+  });
+}
+
+function send(data){
+  if(channel)channel.publish('msg',data);
+}
+
+function applyColor(){
+  document.querySelectorAll('.dpad-btn').forEach(b=>b.style.borderColor=myColor);
+  document.getElementById('btn-bomb').style.borderColor=myColor;
+  document.getElementById('hud-pseudo').style.color=myColor;
+}
+
+function updateWaitingUI(players){
+  if(!players)return;
+  document.getElementById('waiting-count').textContent=
+    `${players.length} joueur${players.length>1?'s':''} en attente`;
+  document.getElementById('waiting-chips').innerHTML=
+    players.map(p=>`<span class="chip" style="color:${p.color||'#888'};border-color:${p.color||'#888'}">${p.pseudo||'?'}</span>`).join('');
+}
+
+// ═══════════════════════════════════════
+//  CONTRÔLES TACTILES
+// ═══════════════════════════════════════
+document.querySelectorAll('.dpad-btn').forEach(btn=>{
+  const key=btn.dataset.key;
+  const press  =()=>{ btn.classList.add('pressed');    send({type:'input',id:myId,key,state:true});  if(navigator.vibrate)navigator.vibrate(12); };
+  const release=()=>{ btn.classList.remove('pressed'); send({type:'input',id:myId,key,state:false}); };
+  btn.addEventListener('touchstart', e=>{e.preventDefault();press();},  {passive:false});
+  btn.addEventListener('touchend',   e=>{e.preventDefault();release();},{passive:false});
+  btn.addEventListener('touchcancel',e=>{e.preventDefault();release();},{passive:false});
+  btn.addEventListener('mousedown',press);
+  btn.addEventListener('mouseup',  release);
+  btn.addEventListener('mouseleave',release);
+});
+
+const bombBtn=document.getElementById('btn-bomb');
+const bp=()=>{ bombBtn.classList.add('pressed');    send({type:'input',id:myId,key:'bomb',state:true});  if(navigator.vibrate)navigator.vibrate(30); };
+const br=()=>{ bombBtn.classList.remove('pressed'); send({type:'input',id:myId,key:'bomb',state:false}); };
+bombBtn.addEventListener('touchstart', e=>{e.preventDefault();bp();},{passive:false});
+bombBtn.addEventListener('touchend',   e=>{e.preventDefault();br();},{passive:false});
+bombBtn.addEventListener('touchcancel',e=>{e.preventDefault();br();},{passive:false});
+bombBtn.addEventListener('mousedown',bp);
+bombBtn.addEventListener('mouseup',  br);
+bombBtn.addEventListener('mouseleave',br);
+
+// Quitter proprement
+window.addEventListener('beforeunload',()=>{
+  send({type:'leave',id:myId});
+});
+
+// ═══════════════════════════════════════
+//  CLAVIER — ZQSD / Flèches + Espace
+// ═══════════════════════════════════════
+const KEY_MAP = {
+  'ArrowUp':'up','ArrowDown':'down','ArrowLeft':'left','ArrowRight':'right',
+  'z':'up','s':'down','q':'left','d':'right',
+  'Z':'up','S':'down','Q':'left','D':'right',
+  ' ':'bomb'
+};
+const keyHeld = {};
+
+document.addEventListener('keydown', e => {
+  const action = KEY_MAP[e.key];
+  if (!action) return;
+  e.preventDefault();
+  if (keyHeld[action]) return; // déjà enfoncé
+  keyHeld[action] = true;
+  // Feedback visuel sur le dpad
+  if (action !== 'bomb') {
+    document.getElementById('btn-' + action)?.classList.add('pressed');
+  } else {
+    document.getElementById('btn-bomb')?.classList.add('pressed');
+  }
+  send({ type:'input', id:myId, key:action, state:true });
+});
+
+document.addEventListener('keyup', e => {
+  const action = KEY_MAP[e.key];
+  if (!action) return;
+  e.preventDefault();
+  keyHeld[action] = false;
+  if (action !== 'bomb') {
+    document.getElementById('btn-' + action)?.classList.remove('pressed');
+  } else {
+    document.getElementById('btn-bomb')?.classList.remove('pressed');
+  }
+  send({ type:'input', id:myId, key:action, state:false });
+});
+</script>
+</body>
+</html>
