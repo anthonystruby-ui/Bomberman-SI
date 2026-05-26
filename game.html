@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>💣 Bomberman SI — 30 joueurs</title>
+<script src="https://cdn.ably.com/lib/ably.min-2.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#0d0d1a;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:flex-start;
+    min-height:100vh; padding:8px;
+    font-family:'Courier New',monospace; color:#eee;
+    overflow:hidden;
+  }
+  #topbar {
+    display:flex; align-items:center; justify-content:space-between;
+    width:100%; max-width:1200px; margin-bottom:6px;
+    font-size:0.75rem; color:#888;
+  }
+  #topbar h1 { font-size:1.1rem; letter-spacing:3px; color:#f5a623; }
+  #ws-status  { font-size:0.7rem; letter-spacing:1px; }
+  #room-info  { font-size:0.72rem; color:#4fc3f7; }
+
+  #join-panel {
+    display:flex; align-items:center; gap:12px;
+    background:#111122; border:1px solid #2a2a4a;
+    border-radius:8px; padding:8px 14px; margin-bottom:8px;
+    width:100%; max-width:1200px;
+  }
+  #qr-img { width:72px; height:72px; border-radius:4px; background:#fff; padding:3px; flex-shrink:0; }
+  #join-text { font-size:0.68rem; line-height:1.8; color:#888; }
+  #room-code { font-size:0.95rem; color:#f5a623; letter-spacing:3px; font-weight:bold; }
+  #ctrl-url  { color:#4fc3f7; word-break:break-all; font-size:0.62rem; }
+
+  #canvas-wrap { position:relative; }
+  canvas { image-rendering:pixelated; display:block; border:2px solid #f5a623; }
+
+  #overlay {
+    display:none; position:absolute; inset:0;
+    background:rgba(0,0,0,0.85);
+    flex-direction:column; align-items:center; justify-content:center;
+    font-size:1.6rem; color:#f5a623; letter-spacing:4px;
+    text-align:center;
+  }
+  #overlay.show { display:flex; }
+  #overlay small { font-size:0.85rem; color:#aaa; margin-top:10px; letter-spacing:2px; }
+
+  #lobby-overlay {
+    display:flex; position:absolute; inset:0;
+    background:rgba(0,0,0,0.92);
+    flex-direction:column; align-items:center; justify-content:center;
+    gap:10px;
+  }
+  #lobby-overlay h2 { font-size:1.2rem; letter-spacing:4px; color:#f5a623; }
+  #lobby-overlay p  { font-size:0.8rem; color:#888; letter-spacing:1px; }
+  #player-list {
+    display:flex; flex-wrap:wrap; gap:6px;
+    justify-content:center; max-width:600px; margin:4px 0;
+  }
+  .player-chip {
+    padding:4px 10px; border-radius:20px; font-size:0.72rem;
+    border:1px solid; letter-spacing:1px;
+  }
+  #start-btn {
+    padding:10px 32px; background:#f5a623; color:#111;
+    border:none; border-radius:8px; font-family:inherit;
+    font-size:0.9rem; font-weight:bold; letter-spacing:2px;
+    cursor:pointer; margin-top:4px;
+  }
+  #start-btn:disabled { opacity:0.4; cursor:default; }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <h1>💣 BOMBERMAN SI</h1>
+  <span id="ws-status">🟡 Connexion…</span>
+  <span id="room-info"></span>
+</div>
+
+<div id="join-panel">
+  <img id="qr-img" src="" alt="QR">
+  <div id="qr-fallback" style="display:none;width:72px;height:72px;background:#1a1a2e;border:2px dashed #f5a623;border-radius:4px;display:none;align-items:center;justify-content:center;font-size:1.8rem">📱</div>
+  <div id="join-text">
+    <div id="room-code">Code : …</div>
+    Ouvre <b>controller.html</b> sur ton smartphone et entre ce code :<br>
+    <span id="ctrl-url"></span>
+  </div>
+</div>
+
+<div id="canvas-wrap">
+  <canvas id="canvas"></canvas>
+  <div id="overlay">
+    <span id="overlay-text"></span>
+    <small>Appuie sur ESPACE pour rejouer</small>
+  </div>
+  <div id="lobby-overlay">
+    <h2>SALLE D'ATTENTE</h2>
+    <p id="lobby-count">0 joueur connecté</p>
+    <div id="player-list"></div>
+    <button id="start-btn" onclick="startGame()" disabled>LANCER LA PARTIE</button>
+    <p style="font-size:0.65rem;color:#555;margin-top:4px">minimum 2 joueurs</p>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════
+//  ⚙️  CLÉ ABLY — à remplacer
+// ═══════════════════════════════════════════════
+const ABLY_KEY = '__ABLY_KEY__';
+
+// ═══════════════════════════════════════════════
+//  PALETTE 30 couleurs joueurs
+// ═══════════════════════════════════════════════
+const PALETTE = [
+  '#4fc3f7','#ef9a9a','#a5d6a7','#fff176','#ce93d8',
+  '#ffcc80','#80cbc4','#f48fb1','#b0bec5','#ff8a65',
+  '#81d4fa','#e6ee9c','#ffab91','#b39ddb','#80deea',
+  '#c5e1a5','#ffe082','#bcaaa4','#90caf9','#f8bbd0',
+  '#a3e4d7','#fad7a0','#d2b4de','#abebc6','#f9e79f',
+  '#d5f5e3','#fdedec','#eaf2ff','#fef9e7','#f5eef8',
+];
+const PALETTE_DARK = PALETTE.map(c => c); // même couleur pour le corps, version foncée auto
+
+// ═══════════════════════════════════════════════
+//  CONFIG CARTE — grande map
+// ═══════════════════════════════════════════════
+const COLS = 29, ROWS = 23;
+const TILE = 28;
+const W = COLS * TILE, H = ROWS * TILE;
+
+const canvas = document.getElementById('canvas');
+canvas.width = W; canvas.height = H;
+const ctx = canvas.getContext('2d');
+
+// ═══════════════════════════════════════════════
+//  SPAWNS — répartis sur tout le périmètre
+// ═══════════════════════════════════════════════
+function getSpawnPoints() {
+  const spawns = [];
+  // Coins + bords espacés
+  const candidates = [];
+  for (let c = 1; c < COLS-1; c += 4) {
+    candidates.push([1, c]);
+    candidates.push([ROWS-2, c]);
+  }
+  for (let r = 1; r < ROWS-1; r += 4) {
+    candidates.push([r, 1]);
+    candidates.push([r, COLS-2]);
+  }
+  // Dédoublonner et filtrer cases libres
+  const seen = new Set();
+  for (const [r,c] of candidates) {
+    const k = `${r},${c}`;
+    if (!seen.has(k) && map[r] && map[r][c] === 0) {
+      seen.add(k);
+      spawns.push([r,c]);
+    }
+  }
+  return spawns;
+}
+
+// ═══════════════════════════════════════════════
+//  CARTE
+// ═══════════════════════════════════════════════
+let map;
+function createMap() {
+  map = [];
+  for (let r = 0; r < ROWS; r++) {
+    map[r] = [];
+    for (let c = 0; c < COLS; c++) {
+      if (r===0||r===ROWS-1||c===0||c===COLS-1) { map[r][c]=1; continue; }
+      if (r%2===0 && c%2===0) { map[r][c]=1; continue; }
+      map[r][c] = Math.random()<0.5 ? 2 : 0;
+    }
+  }
+  // Dégager les spawns
+  const raw = [];
+  for (let c=1;c<COLS-1;c+=4){raw.push([1,c],[ROWS-2,c]);}
+  for (let r=1;r<ROWS-1;r+=4){raw.push([r,1],[r,COLS-2]);}
+  for (const [r,c] of raw) {
+    if (r>=0&&r<ROWS&&c>=0&&c<COLS) {
+      map[r][c]=0;
+      const adj=[[r-1,c],[r+1,c],[r,c-1],[r,c+1]];
+      for (const [nr,nc] of adj)
+        if (nr>0&&nr<ROWS-1&&nc>0&&nc<COLS-1&&map[nr]&&map[nr][nc]!==1) map[nr][nc]=0;
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════
+//  ÉTAT DU JEU
+// ═══════════════════════════════════════════════
+let players = {};   // id → player object
+let bombs   = [];
+let fires   = [];
+let gameOver = false;
+let winner   = null;
+let gameStarted = false;
+const keys  = {};
+const bombPressed = {};
+
+function createPlayer(id, pseudo, colorIdx, spawnR, spawnC) {
+  return {
+    id, pseudo,
+    color: PALETTE[colorIdx % PALETTE.length],
+    r: spawnR, c: spawnC,
+    px: spawnC * TILE, py: spawnR * TILE,
+    speed: 2, lives: 3, maxBombs: 3, bombsLeft: 3,
+    fireRange: 2, invincible: 0, dead: false,
+    usingNetwork: false, netKeys: {},
+  };
+}
+
+function initGame(connectedPlayers) {
+  createMap();
+  bombs=[]; fires=[]; gameOver=false; winner=null;
+  players={};
+  const spawns = getSpawnPoints();
+  connectedPlayers.forEach((cp, i) => {
+    const [sr, sc] = spawns[i % spawns.length] || [1,1];
+    players[cp.id] = createPlayer(cp.id, cp.pseudo, i, sr, sc);
+    if (cp.id !== 'screen') players[cp.id].usingNetwork = true;
+  });
+  gameStarted = true;
+  document.getElementById('lobby-overlay').style.display = 'none';
+  document.getElementById('overlay').classList.remove('show');
+}
+
+// ═══════════════════════════════════════════════
+//  DESSIN
+// ═══════════════════════════════════════════════
+const C = {
+  floor:'#1a2e1a', wall:'#111', block:'#6b4f0f', blockBdr:'#8b6914',
+};
+
+function drawTile(c,r,color,border) {
+  const x=c*TILE,y=r*TILE;
+  ctx.fillStyle=color; ctx.fillRect(x,y,TILE,TILE);
+  if (border) {
+    ctx.fillStyle=border;
+    ctx.fillRect(x+1,y+1,TILE-2,3);
+    ctx.fillRect(x+1,y+1,3,TILE-2);
+  }
+}
+
+function drawPlayer(p) {
+  const x=p.px, y=p.py, t=TILE;
+
+  if (p.dead) {
+    // Spectateur : petite croix grisée à l'endroit de la mort
+    if (!p.deathX) return; // pas encore de position de mort enregistrée
+    ctx.globalAlpha = 0.45;
+    ctx.strokeStyle = '#888';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(p.deathX - t*.25, p.deathY - t*.25);
+    ctx.lineTo(p.deathX + t*.25, p.deathY + t*.25);
+    ctx.moveTo(p.deathX + t*.25, p.deathY - t*.25);
+    ctx.lineTo(p.deathX - t*.25, p.deathY + t*.25);
+    ctx.stroke();
+    // Pseudo barré
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = '#888';
+    ctx.font = `bold ${Math.max(8, t-16)}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(p.pseudo.slice(0,6), p.deathX, p.deathY - t*.3);
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  if (p.invincible>0 && Math.floor(p.invincible/5)%2===0) return;
+
+  // Corps
+  ctx.fillStyle = p.color;
+  ctx.fillRect(x+Math.floor(t*.2), y+Math.floor(t*.3), Math.floor(t*.6), Math.floor(t*.5));
+  // Tête
+  ctx.fillStyle = '#ffd54f';
+  ctx.fillRect(x+Math.floor(t*.25), y+Math.floor(t*.05), Math.floor(t*.5), Math.floor(t*.28));
+  // Yeux
+  ctx.fillStyle='#222';
+  ctx.fillRect(x+Math.floor(t*.3), y+Math.floor(t*.1), Math.floor(t*.1), Math.floor(t*.1));
+  ctx.fillRect(x+Math.floor(t*.58), y+Math.floor(t*.1), Math.floor(t*.1), Math.floor(t*.1));
+  // Pseudo au dessus
+  ctx.fillStyle = p.color;
+  ctx.font = `bold ${Math.max(8, t-16)}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText(p.pseudo.slice(0,6), x+t/2, y-2);
+}
+
+function drawBomb(b) {
+  const x=b.c*TILE, y=b.r*TILE, pulse=Math.floor(b.timer/12)%2;
+  ctx.fillStyle = pulse ? '#ff4444' : '#222';
+  ctx.beginPath();
+  ctx.arc(x+TILE/2, y+TILE/2, TILE/2-3, 0, Math.PI*2);
+  ctx.fill();
+  ctx.strokeStyle='#aaa'; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.moveTo(x+TILE/2+3,y+6); ctx.lineTo(x+TILE/2+7,y+2); ctx.stroke();
+  ctx.fillStyle='#fff'; ctx.font=`bold ${TILE-14}px monospace`; ctx.textAlign='center';
+  ctx.fillText(Math.ceil(b.timer/60), x+TILE/2, y+TILE/2+4);
+}
+
+function drawFire(f) {
+  const x=f.c*TILE, y=f.r*TILE;
+  ctx.fillStyle = f.life>12 ? '#ff6600' : '#ffcc00';
+  ctx.fillRect(x+3,y+3,TILE-6,TILE-6);
+  if (f.life>20) { ctx.fillStyle='#fff'; ctx.fillRect(x+8,y+8,TILE-16,TILE-16); }
+}
+
+function render() {
+  for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++) {
+    const t=map[r][c];
+    if (t===1) drawTile(c,r,C.wall,null);
+    else if (t===2) drawTile(c,r,C.block,C.blockBdr);
+    else drawTile(c,r,C.floor,null);
+  }
+  ctx.strokeStyle='rgba(0,0,0,0.2)'; ctx.lineWidth=0.5;
+  for(let r=0;r<=ROWS;r++){ctx.beginPath();ctx.moveTo(0,r*TILE);ctx.lineTo(W,r*TILE);ctx.stroke();}
+  for(let c=0;c<=COLS;c++){ctx.beginPath();ctx.moveTo(c*TILE,0);ctx.lineTo(c*TILE,H);ctx.stroke();}
+  fires.forEach(drawFire);
+  bombs.forEach(drawBomb);
+  Object.values(players).forEach(drawPlayer);
+}
+
+// ═══════════════════════════════════════════════
+//  LOGIQUE
+// ═══════════════════════════════════════════════
+function tileAt(r,c){if(r<0||r>=ROWS||c<0||c>=COLS)return 1;return map[r][c];}
+function hasBombAt(r,c,player){
+  return bombs.some(b=>{
+    if(b.r!==r||b.c!==c)return false;
+    if(player&&b.passable.has(player.id))return false;
+    return true;
+  });
+}
+
+function movePlayer(p) {
+  if (p.dead||gameOver) return;
+  if (p.usingNetwork && p.netKeys) {
+    const k = p.keys || {};
+    keys['u_'+p.id] = !!p.netKeys.up;
+    keys['d_'+p.id] = !!p.netKeys.down;
+    keys['l_'+p.id] = !!p.netKeys.left;
+    keys['r_'+p.id] = !!p.netKeys.right;
+  }
+  let dx=0, dy=0;
+  if (p.usingNetwork) {
+    if (keys['u_'+p.id]) dy=-p.speed;
+    if (keys['d_'+p.id]) dy=p.speed;
+    if (keys['l_'+p.id]) dx=-p.speed;
+    if (keys['r_'+p.id]) dx=p.speed;
+  } else if (p.keys) {
+    if (keys[p.keys.up])    dy=-p.speed;
+    if (keys[p.keys.down])  dy=p.speed;
+    if (keys[p.keys.left])  dx=-p.speed;
+    if (keys[p.keys.right]) dx=p.speed;
+  }
+  const margin=3;
+  const newPx=p.px+dx, newPy=p.py+dy;
+  const cr=Math.floor((p.py+margin)/TILE), crB=Math.floor((p.py+TILE-1-margin)/TILE);
+  const cc=Math.floor(newPx/TILE), ccR=Math.floor((newPx+TILE-1)/TILE);
+  if(tileAt(cr,cc)===0&&tileAt(crB,cc)===0&&tileAt(cr,ccR)===0&&tileAt(crB,ccR)===0&&
+     !hasBombAt(cr,cc,p)&&!hasBombAt(crB,ccR,p)) p.px=newPx;
+  const nr=Math.floor(newPy/TILE), nrB=Math.floor((newPy+TILE-1)/TILE);
+  const nc=Math.floor((p.px+margin)/TILE), ncR=Math.floor((p.px+TILE-1-margin)/TILE);
+  if(tileAt(nr,nc)===0&&tileAt(nrB,nc)===0&&tileAt(nr,ncR)===0&&tileAt(nrB,ncR)===0&&
+     !hasBombAt(nr,nc,p)&&!hasBombAt(nrB,ncR,p)) p.py=newPy;
+  p.r=Math.round(p.py/TILE); p.c=Math.round(p.px/TILE);
+  if(p.invincible>0) p.invincible--;
+  bombs.forEach(b=>{
+    if(b.passable.has(p.id)&&(Math.floor(p.py/TILE)!==b.r||Math.floor(p.px/TILE)!==b.c))
+      b.passable.delete(p.id);
+  });
+}
+
+function placeBomb(p) {
+  if(!p||p.bombsLeft<=0||gameOver||p.dead) return;
+  const br=Math.round(p.py/TILE), bc=Math.round(p.px/TILE);
+  if(hasBombAt(br,bc)) return;
+  p.bombsLeft--;
+  const onTile=new Set(Object.values(players).filter(pl=>
+    Math.round(pl.py/TILE)===br&&Math.round(pl.px/TILE)===bc).map(pl=>pl.id));
+  bombs.push({r:br,c:bc,timer:180,owner:p,range:p.fireRange,passable:onTile});
+}
+
+function explodeBomb(b) {
+  b.owner.bombsLeft=Math.min(b.owner.maxBombs,b.owner.bombsLeft+1);
+  spawnFire(b.r,b.c,40);
+  [[-1,0],[1,0],[0,-1],[0,1]].forEach(([dr,dc])=>{
+    for(let i=1;i<=b.range;i++){
+      const nr=b.r+dr*i, nc=b.c+dc*i;
+      if(tileAt(nr,nc)===1)break;
+      spawnFire(nr,nc,40-i*3);
+      if(map[nr][nc]===2){map[nr][nc]=0;break;}
+    }
+  });
+  bombs.forEach(o=>{if(o!==b&&fires.some(f=>f.r===o.r&&f.c===o.c))o.timer=1;});
+}
+
+function spawnFire(r,c,life) {
+  if(tileAt(r,c)===1)return;
+  const ex=fires.find(f=>f.r===r&&f.c===c);
+  if(ex){ex.life=Math.max(ex.life,life);return;}
+  fires.push({r,c,life});
+}
+
+function updateBombs(){
+  for(let i=bombs.length-1;i>=0;i--){
+    bombs[i].timer--;
+    if(bombs[i].timer<=0){explodeBomb(bombs[i]);bombs.splice(i,1);}
+  }
+}
+function updateFires(){
+  for(let i=fires.length-1;i>=0;i--){
+    fires[i].life--;
+    if(fires[i].life<=0)fires.splice(i,1);
+  }
+}
+
+function checkFireDamage(){
+  Object.values(players).forEach(p=>{
+    if(p.dead||p.invincible>0)return;
+    const pr=Math.round(p.py/TILE), pc=Math.round(p.px/TILE);
+    if(fires.some(f=>f.r===pr&&f.c===pc)){
+      p.lives--;
+      p.invincible = 120;
+      if (p.lives <= 0) {
+        p.dead = true;
+        // Mémoriser la position pour afficher la croix de spectateur
+        p.deathX = p.px + TILE / 2;
+        p.deathY = p.py + TILE / 2;
+        checkWin();
+      }
+    }
+  });
+}
+
+function checkWin(){
+  const alive=Object.values(players).filter(p=>!p.dead);
+  if(alive.length<=1){
+    gameOver=true;
+    winner=alive.length===1?alive[0]:null;
+    const txt=winner?`${winner.pseudo} GAGNE !`:'ÉGALITÉ !';
+    document.getElementById('overlay-text').textContent=txt;
+    document.getElementById('overlay').classList.add('show');
+    ablyPublish({type:'game_over',winner:winner?winner.id:null,text:txt});
+  }
+}
+
+// ═══════════════════════════════════════════════
+//  CLAVIER — joueur local optionnel (debug)
+// ═══════════════════════════════════════════════
+document.addEventListener('keydown',e=>{
+  keys[e.key]=true; keys[e.code]=true;
+  if(e.key===' '&&gameOver){
+    gameOver=false;
+    ablyPublish({type:'restart'});
+    initGame(Object.values(lobbyPlayers));
+  }
+  e.preventDefault();
+});
+document.addEventListener('keyup',e=>{
+  keys[e.key]=false; keys[e.code]=false;
+});
+
+// ═══════════════════════════════════════════════
+//  LOBBY (liste des joueurs connectés)
+// ═══════════════════════════════════════════════
+let lobbyPlayers = {}; // id → {id, pseudo, colorIdx}
+let colorCounter = 0;
+
+function updateLobbyUI() {
+  const list = Object.values(lobbyPlayers);
+  document.getElementById('lobby-count').textContent =
+    `${list.length} joueur${list.length>1?'s':''} connecté${list.length>1?'s':''}`;
+  const div = document.getElementById('player-list');
+  div.innerHTML = list.map(p=>`
+    <span class="player-chip" style="color:${PALETTE[p.colorIdx%PALETTE.length]};border-color:${PALETTE[p.colorIdx%PALETTE.length]}">
+      ${p.pseudo}
+    </span>`).join('');
+  document.getElementById('start-btn').disabled = list.length < 2;
+}
+
+function startGame() {
+  const list = Object.values(lobbyPlayers);
+  if (list.length < 2) return;
+  initGame(list);
+  ablyPublish({type:'game_started'});
+}
+
+// ═══════════════════════════════════════════════
+//  ABLY
+// ═══════════════════════════════════════════════
+function makeRoomCode(){
+  const s=sessionStorage.getItem('bomberman-room');
+  if(s)return s;
+  const c=Math.random().toString(36).slice(2,8).toUpperCase();
+  sessionStorage.setItem('bomberman-room',c);
+  return c;
+}
+const ROOM=makeRoomCode();
+let ablyClient=null, channel=null;
+
+function showRoomUI(){
+  document.getElementById('room-code').textContent = 'Code : ' + ROOM;
+  document.getElementById('room-info').textContent = 'Salle : ' + ROOM;
+
+  // L'URL du controller est relative : controller.html?room=CODE
+  // On génère un QR code via qrserver.com avec juste ce chemin relatif.
+  // Le smartphone qui a déjà controller.html (clé USB, ENT, mail) peut l'ouvrir
+  // en tapant le code manuellement — pas besoin d'URL absolue.
+  const ctrlUrl = 'controller.html?room=' + ROOM;
+
+  document.getElementById('qr-img').src =
+    'https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=' + encodeURIComponent(ctrlUrl);
+  document.getElementById('ctrl-url').textContent = ctrlUrl;
+}
+
+
+function initAbly(){
+  ablyClient=new Ably.Realtime({key:ABLY_KEY,clientId:'screen'});
+
+  ablyClient.connection.on('connected',()=>{
+    document.getElementById('ws-status').textContent='🟢 Connecté';
+    channel=ablyClient.channels.get('bomberman-'+ROOM);
+
+    // Écouter les messages
+    channel.subscribe(msg=>{
+      if(msg.clientId==='screen')return;
+      const data=msg.data;
+
+      if(data.type==='join'){
+        // Un joueur rejoint le lobby
+        lobbyPlayers[data.id]={id:data.id, pseudo:data.pseudo, colorIdx:colorCounter++};
+        updateLobbyUI();
+        // Confirmer avec sa couleur
+        ablyPublish({
+          type:'join_ack',
+          target:data.id,
+          colorIdx:lobbyPlayers[data.id].colorIdx,
+          gameStarted
+        });
+        document.getElementById('ws-status').textContent=
+          `🟢 ${Object.keys(lobbyPlayers).length} joueur(s)`;
+      }
+
+      if(data.type==='leave'){
+        delete lobbyPlayers[data.id];
+        if(players[data.id]) players[data.id].dead=true;
+        updateLobbyUI();
+      }
+
+      if(data.type==='input'){
+        const p=players[data.id];
+        if(!p||p.dead)return;
+        if(['up','down','left','right'].includes(data.key)){
+          p.netKeys[data.key]=data.state;
+        } else if(data.key==='bomb'&&data.state&&!bombPressed[data.id]){
+          bombPressed[data.id]=true;
+          placeBomb(p);
+        } else if(data.key==='bomb'&&!data.state){
+          bombPressed[data.id]=false;
+        }
+      }
+    });
+  });
+
+  ablyClient.connection.on('disconnected',()=>{
+    document.getElementById('ws-status').textContent='🔴 Déconnecté…';
+  });
+}
+
+function ablyPublish(data){
+  if(channel)channel.publish('msg',data);
+}
+
+// ═══════════════════════════════════════════════
+//  BROADCAST état toutes les 6 frames
+// ═══════════════════════════════════════════════
+let _tick=0;
+function broadcastState(){
+  if(!channel||++_tick%18!==0)return;
+  ablyPublish({
+    type:'game_state',
+    phase:gameOver?'gameover':'playing',
+    winner:winner?winner.id:null,
+    players:Object.values(players).map(p=>({
+      id:p.id, pseudo:p.pseudo, lives:p.lives,
+      bombsLeft:p.bombsLeft, maxBombs:p.maxBombs, dead:p.dead,
+    }))
+  });
+}
+
+// ═══════════════════════════════════════════════
+//  BOUCLE PRINCIPALE
+// ═══════════════════════════════════════════════
+function loop(){
+  if(gameStarted&&!gameOver){
+    Object.values(players).forEach(movePlayer);
+    updateBombs(); updateFires(); checkFireDamage();
+  }
+  if(gameStarted) render();
+  broadcastState();
+  requestAnimationFrame(loop);
+}
+
+// Init
+createMap(); render();
+showRoomUI(); initAbly();
+loop();
+</script>
+</body>
+</html>
